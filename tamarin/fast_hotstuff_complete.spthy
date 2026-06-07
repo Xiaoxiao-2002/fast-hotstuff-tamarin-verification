@@ -1,0 +1,128 @@
+theory FastHotStuffV2
+begin
+
+functions: genesis/0, none/0, voted_flag/0, v0/0, v1/0, v2/0, v3/0
+
+/*
+  Complete formal Tamarin model for Fast-HotStuff.
+  Scope:
+  - abstract view-based leader rotation
+  - proposal, vote, QC, commit
+  - timeout-based view change and an abstract AggQC path
+  - safety-first model with a deliberately small state space
+  - formalized vote discipline and QC formation
+*/
+
+/*
+  State facts
+  ReplicaState(R, View, Locked, High, Voted, Committed)
+  !Leader(View, R)
+  !Honest(R)
+  !Byzantine(R)
+  !Block(B, Parent, View)
+  VoteTok(R, View, B)
+  NewViewTok(R, View, High)
+  !QC(B, View)
+  !AggQC(View, High)
+*/
+
+rule Init:
+  [ Fr(~R1), Fr(~R2), Fr(~R3), Fr(~R4) ]
+  --[ InitSystem() ]->
+  [ !Honest(~R1), !Honest(~R2), !Honest(~R3), !Byzantine(~R4),
+    !Leader(v0, ~R1), !Leader(v1, ~R2), !Leader(v2, ~R3), !Leader(v3, ~R4),
+    !NextView(v0, v1), !NextView(v1, v2), !NextView(v2, v3),
+    ProposeSlot(v0), ProposeSlot(v1), ProposeSlot(v2), ProposeSlot(v3),
+    ForkSlot(),
+    ReplicaState(~R1, v0, genesis, genesis, none, none),
+    ReplicaState(~R2, v0, genesis, genesis, none, none),
+    ReplicaState(~R3, v0, genesis, genesis, none, none),
+    ReplicaState(~R4, v0, genesis, genesis, none, none),
+    !Block(genesis, genesis, v0) ]
+
+rule HonestPrimaryPropose:
+  [ ReplicaState(R, V, Locked, High, Voted, Committed), !Honest(R), !Leader(V, R), ProposeSlot(V), Fr(B) ]
+  --[ Propose(R, V, B, High) ]->
+  [ ReplicaState(R, V, Locked, High, Voted, Committed),
+    !Block(B, High, V),
+    !Proposal(V, B, High) ]
+
+rule HonestReplicaVote:
+  [ ReplicaState(R, V, Locked, High, none, Committed), !Honest(R), !Proposal(V, B, High), !Block(B, High, V) ]
+  --[ HonestVote(R, V, B) ]->
+  [ ReplicaState(R, V, Locked, B, voted_flag, Committed),
+    VoteTok(R, V, B) ]
+
+rule BuildQC:
+  [ VoteTok(R1, V, B), VoteTok(R2, V, B), VoteTok(R3, V, B),
+    !Honest(R1), !Honest(R2), !Honest(R3) ]
+  --[ QCBuilt(R1, R2, R3, V, B) ]->
+  [ !QC(B, V) ]
+
+rule CommitFromQC:
+  [ ReplicaState(R, V, Locked, High, voted_flag, none), !QC(B, V), !Block(B, Parent, V) ]
+  --[ Commit(R, B) ]->
+  [ ReplicaState(R, V, B, B, voted_flag, B) ]
+
+rule TimeoutAdvance:
+  [ ReplicaState(R, V, Locked, High, Voted, Committed), !NextView(V, VNext) ]
+  --[ Timeout(R, V, VNext) ]->
+  [ ReplicaState(R, VNext, Locked, High, none, Committed),
+    NewViewTok(R, VNext, High) ]
+
+rule BuildAggQC:
+  [ NewViewTok(R1, V, H), NewViewTok(R2, V, H), NewViewTok(R3, V, H),
+    !Honest(R1), !Honest(R2), !Honest(R3) ]
+  --[ AggQCBuilt(V, H) ]->
+  [ !AggQC(V, H) ]
+
+rule HonestPrimaryProposeFromAggQC:
+  [ ReplicaState(R, V, Locked, High, Voted, Committed), !Honest(R), !Leader(V, R), ProposeSlot(V), !AggQC(V, High), Fr(B) ]
+  --[ ProposeWithAggQC(R, V, B, High) ]->
+  [ ReplicaState(R, V, Locked, High, Voted, Committed),
+    !Block(B, High, V),
+    !Proposal(V, B, High) ]
+
+rule ByzantineForkAttempt:
+  [ !Byzantine(R), ForkSlot(), Fr(B1), Fr(B2) ]
+  --[ ByzantineFork(R, B1, B2) ]->
+  [ !Block(B1, genesis, v1), !Block(B2, genesis, v1),
+    !Proposal(v1, B1, genesis), !Proposal(v1, B2, genesis) ]
+
+/* Restrictions */
+
+restriction init_once:
+  "All #i #j.
+    InitSystem() @ i & InitSystem() @ j
+    ==> #i = #j"
+
+restriction quorum_members_distinct:
+  "All R1 R2 R3 V B #i.
+    QCBuilt(R1, R2, R3, V, B) @ i
+    ==> not(R1 = R2) & not(R1 = R3) & not(R2 = R3)"
+
+/* Safety Goals */
+
+lemma vote_once_per_view:
+  "All R V B1 B2 #i #j.
+    HonestVote(R, V, B1) @ i & HonestVote(R, V, B2) @ j
+    ==> B1 = B2"
+
+lemma qc_requires_three_honest_votes:
+  "All R1 R2 R3 V B #i.
+    QCBuilt(R1, R2, R3, V, B) @ i
+    ==> Ex #j1 #j2 #j3.
+      HonestVote(R1, V, B) @ j1 & HonestVote(R2, V, B) @ j2 & HonestVote(R3, V, B) @ j3
+      & not(R1 = R2) & not(R1 = R3) & not(R2 = R3)"
+
+lemma commit_requires_valid_qc:
+  "All R B #i.
+    Commit(R, B) @ i
+    ==> Ex R1 R2 R3 V #j. QCBuilt(R1, R2, R3, V, B) @ j"
+
+lemma safety_no_conflicting_commits:
+  "All R1 R2 B1 B2 #i #j.
+    Commit(R1, B1) @ i & Commit(R2, B2) @ j
+    ==> B1 = B2"
+
+end

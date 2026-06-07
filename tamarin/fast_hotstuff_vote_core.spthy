@@ -1,0 +1,51 @@
+theory FastHotStuffVoteCore
+begin
+
+functions: r1/0, r2/0, r3/0, r4/0, genesis/0, b1/0, b2/0, none/0, voted_flag/0, v0/0, v1/0
+
+/*
+  Minimal Fast-HotStuff voting-discipline slice.
+  This model deliberately avoids Dolev-Yao networking, fresh block generation,
+  QC construction, commit rules, and unbounded view creation. It exists to
+  prove the first local safety invariant: one honest vote per replica per view.
+*/
+
+rule Init:
+  [ ]
+  --[ InitSystem() ]->
+  [ !Honest(r1), !Honest(r2), !Honest(r3), !Byzantine(r4),
+    !NextView(v0, v1),
+    !Block(genesis, genesis, v0),
+    !Block(b1, genesis, v0),
+    !Block(b2, genesis, v0),
+    !Proposal(v0, b1, genesis),
+    !Proposal(v0, b2, genesis),
+    ReplicaState(r1, v0, genesis, none),
+    ReplicaState(r2, v0, genesis, none),
+    ReplicaState(r3, v0, genesis, none),
+    ReplicaState(r4, v0, genesis, none) ]
+
+rule HonestReplicaVote:
+  [ ReplicaState(R, V, High, none),
+    !Honest(R),
+    !Proposal(V, B, High),
+    !Block(B, High, V) ]
+  --[ HonestVote(R, V, B) ]->
+  [ ReplicaState(R, V, B, voted_flag) ]
+
+rule TimeoutAdvance:
+  [ ReplicaState(R, V, High, Voted), !NextView(V, VNext) ]
+  --[ Timeout(R, V, VNext) ]->
+  [ ReplicaState(R, VNext, High, none) ]
+
+restriction init_once:
+  "All #i #j.
+    InitSystem() @ i & InitSystem() @ j
+    ==> #i = #j"
+
+lemma vote_once_per_view:
+  "All R V B1 B2 #i #j.
+    HonestVote(R, V, B1) @ i & HonestVote(R, V, B2) @ j
+    ==> B1 = B2"
+
+end

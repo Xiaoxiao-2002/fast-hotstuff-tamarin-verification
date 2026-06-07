@@ -1,0 +1,79 @@
+theory FastHotStuffConflictCore
+begin
+
+functions: r1/0, r2/0, r3/0, r4/0, genesis/0, b1/0, b2/0, none/0, voted_flag/0, committed_flag/0, v0/0
+
+/*
+  Minimal Fast-HotStuff conflicting-commit safety slice.
+  Blocks b1 and b2 are modeled as conflicting alternatives in the same view
+  with the same parent. Because each honest replica has a linear vote state and
+  each QC requires three distinct honest vote tokens, both conflicting QCs
+  cannot be constructed in this n = 4, f = 1 slice.
+*/
+
+rule Init:
+  [ ]
+  --[ InitSystem(), ConflictPair(b1, b2), ConflictPair(b2, b1) ]->
+  [ !Honest(r1), !Honest(r2), !Honest(r3), !Byzantine(r4),
+    !Block(genesis, genesis, v0),
+    !Block(b1, genesis, v0),
+    !Block(b2, genesis, v0),
+    !Proposal(v0, b1, genesis),
+    !Proposal(v0, b2, genesis),
+    ReplicaState(r1, v0, genesis, none, none),
+    ReplicaState(r2, v0, genesis, none, none),
+    ReplicaState(r3, v0, genesis, none, none),
+    ReplicaState(r4, v0, genesis, none, none) ]
+
+rule HonestReplicaVote:
+  [ ReplicaState(R, V, High, none, Committed),
+    !Honest(R),
+    !Proposal(V, B, High),
+    !Block(B, High, V) ]
+  --[ HonestVote(R, V, B) ]->
+  [ ReplicaState(R, V, B, voted_flag, Committed),
+    VoteTok(R, V, B) ]
+
+rule BuildQC:
+  [ VoteTok(R1, V, B),
+    VoteTok(R2, V, B),
+    VoteTok(R3, V, B),
+    !Honest(R1),
+    !Honest(R2),
+    !Honest(R3) ]
+  --[ QCBuilt(R1, R2, R3, V, B) ]->
+  [ !QC(B, V) ]
+
+rule CommitFromQC:
+  [ ReplicaState(R, V, High, voted_flag, none),
+    !QC(B, V),
+    !Block(B, Parent, V) ]
+  --[ Commit(R, B) ]->
+  [ ReplicaState(R, V, B, voted_flag, committed_flag) ]
+
+restriction init_once:
+  "All #i #j.
+    InitSystem() @ i & InitSystem() @ j
+    ==> #i = #j"
+
+restriction quorum_members_distinct:
+  "All R1 R2 R3 V B #i.
+    QCBuilt(R1, R2, R3, V, B) @ i
+    ==> not(R1 = R2) & not(R1 = R3) & not(R2 = R3)"
+
+lemma no_conflicting_commits:
+  "not(Ex R1 R2 B1 B2 #i #j #k.
+    Commit(R1, B1) @ i &
+    Commit(R2, B2) @ j &
+    ConflictPair(B1, B2) @ k)"
+
+lemma conflicting_commits_require_conflicting_qcs:
+  "All R1 R2 B1 B2 #i #j #k.
+    Commit(R1, B1) @ i &
+    Commit(R2, B2) @ j &
+    ConflictPair(B1, B2) @ k
+    ==> Ex A1 A2 A3 C1 C2 C3 V #q1 #q2.
+      QCBuilt(A1, A2, A3, V, B1) @ q1 &
+      QCBuilt(C1, C2, C3, V, B2) @ q2"
+
+end
